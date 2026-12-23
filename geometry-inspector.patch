@@ -1,0 +1,403 @@
+*** Begin Patch
+*** Update File: src/store/geometry-store.ts
+@@
+ interface GeometryState {
+   objects: SceneGeometryObject[];
+   selectedId: string | null;
++  selectedIds: string[];
+   addObject: (kind: SceneGeometryKind) => void;
+@@
+-  selectObject: (id: string | null) => void;
++  selectObject: (id: string | null, additive?: boolean) => void;
+@@
+ export const useGeometryStore = create<GeometryState>((set, get) => ({
+   objects: [],
+   selectedId: null,
++  selectedIds: [],
+@@
+     set({
+       objects: [...current, object],
+       selectedId: id,
++      selectedIds: [id],
+     });
+@@
+     set((state) => {
+       const objects = state.objects.filter((item) => item.id !== id);
++      const selectedIds = state.selectedIds.filter((selectedId) => selectedId !== id);
++      const selectedId = selectedIds[selectedIds.length - 1] ??
++        (state.selectedId === id ? objects[0]?.id ?? null : state.selectedId);
+ 
+       return {
+         objects,
+-        selectedId:
+-          state.selectedId === id ? objects[0]?.id ?? null : state.selectedId,
++        selectedId,
++        selectedIds: selectedIds.length > 0
++          ? selectedIds
++          : selectedId
++            ? [selectedId]
++            : [],
+       };
+@@
+     set((state) => ({
+       objects: [...state.objects, copy],
+       selectedId: copy.id,
++      selectedIds: [copy.id],
+     }));
+   },
+ 
+-  selectObject: (id) => set({ selectedId: id }),
++  selectObject: (id, additive = false) =>
++    set((state) => {
++      if (id === null) return { selectedId: null, selectedIds: [] };
++
++      let selectedIds: string[];
++      if (!additive) {
++        selectedIds = [id];
++      } else if (state.selectedIds.includes(id)) {
++        selectedIds = state.selectedIds.filter((selectedId) => selectedId !== id);
++      } else {
++        selectedIds = [...state.selectedIds, id];
++      }
++
++      return {
++        selectedIds,
++        selectedId: selectedIds[selectedIds.length - 1] ?? null,
++      };
++    }),
+ 
+-  clearObjects: () => set({ objects: [], selectedId: null }),
++  clearObjects: () => set({ objects: [], selectedId: null, selectedIds: [] }),
+*** Add File: src/components/geometry-inspector.tsx
++"use client";
++
++import { useEffect, useMemo, useState, type ChangeEvent } from "react";
++import { Eye, EyeOff, Shapes } from "lucide-react";
++import {
++  useGeometryStore,
++  type GeometryParams,
++  type SceneGeometryKind,
++  type SceneGeometryObject,
++} from "@/store/geometry-store";
++
++type ScalarKey = "a" | "b" | "rotation" | "extent";
++type VectorKey = "center" | "point" | "direction" | "plane";
++type VectorValue = [number, number, number] | [number, number, number, number];
++
++const kindLabels: Record<SceneGeometryKind, string> = {
++  circle: "Circle",
++  ellipse: "Ellipse",
++  parabola: "Parabola",
++  hyperbola: "Hyperbola",
++  sphere: "Sphere",
++  line: "Line",
++  plane: "Plane",
++};
++
++function sharedNumber(values: number[]): number | undefined {
++  if (values.length === 0) return undefined;
++  return values.every((value) => Object.is(value, values[0])) ? values[0] : undefined;
++}
++
++function sharedString(values: string[]): string | undefined {
++  if (values.length === 0) return undefined;
++  return values.every((value) => value === values[0]) ? values[0] : undefined;
++}
++
++function NumberField({
++  label,
++  value,
++  onChange,
++  min,
++  step = "any",
++}: {
++  label: string;
++  value: number | undefined;
++  onChange: (value: number) => void;
++  min?: number;
++  step?: number | "any";
++}) {
++  const [draft, setDraft] = useState(value === undefined ? "" : String(value));
++  const [editing, setEditing] = useState(false);
++
++  useEffect(() => {
++    if (!editing) setDraft(value === undefined ? "" : String(value));
++  }, [editing, value]);
++
++  const commit = (raw: string) => {
++    if (raw === "" || raw === "-" || raw === "." || raw === "-.") return;
++    const next = Number(raw);
++    if (Number.isFinite(next) && (min === undefined || next >= min)) onChange(next);
++  };
++
++  return (
++    <label className="geometry-property-row">
++      <span>{label}</span>
++      <input
++        type="number"
++        value={draft}
++        placeholder={value === undefined ? "Mixed" : undefined}
++        min={min}
++        step={step}
++        onFocus={() => setEditing(true)}
++        onChange={(event: ChangeEvent<HTMLInputElement>) => {
++          const raw = event.currentTarget.value;
++          setDraft(raw);
++          // Keep an in-progress decimal editable; commit as soon as it is a valid number.
++          if (!raw.endsWith(".")) commit(raw);
++        }}
++        onBlur={() => {
++          commit(draft);
++          setEditing(false);
++        }}
++      />
++    </label>
++  );
++}
++
++function GeometryGroupEditor({
++  kind,
++  objects,
++}: {
++  kind: SceneGeometryKind;
++  objects: SceneGeometryObject[];
++}) {
++  const updateObject = useGeometryStore((state) => state.updateObject);
++  const allVisible = objects.every((object) => object.visible);
++  const color = sharedString(objects.map((object) => object.color));
++
++  const setScalar = (key: ScalarKey, value: number) => {
++    objects.forEach((object) => {
++      if ((key === "a" || key === "b" || key === "extent") && value <= 0) return;
++      if (kind === "circle" && key === "a") {
++        updateObject(object.id, { params: { a: value, b: value } });
++      } else if (kind === "sphere" && key === "a") {
++        updateObject(object.id, { params: { a: value, b: value } });
++      } else {
++        updateObject(object.id, { params: { [key]: value } as Partial<GeometryParams> });
++      }
++    });
++  };
++
++  const setVector = (key: VectorKey, index: number, value: number) => {
++    objects.forEach((object) => {
++      const next = [...object.params[key]] as number[];
++      next[index] = value;
++
++      // A line needs a non-zero direction and a plane needs a non-zero normal.
++      if ((key === "direction" || key === "plane") &&
++          Math.hypot(next[0], next[1], next[2]) < 1e-8) return;
++
++      updateObject(object.id, {
++        params: { [key]: next as VectorValue } as Partial<GeometryParams>,
++      });
++    });
++  };
++
++  const scalarField = (key: ScalarKey, label: string, min?: number) => (
++    <NumberField
++      key={key}
++      label={label}
++      value={sharedNumber(objects.map((object) => object.params[key]))}
++      min={min}
++      onChange={(value) => setScalar(key, value)}
++    />
++  );
++
++  const vectorField = (key: VectorKey, labels: string[], title: string) => (
++    <div className="geometry-vector-editor" key={key}>
++      <span className="geometry-field-title">{title}</span>
++      <div className="geometry-vector-grid">
++        {labels.map((label, index) => (
++          <NumberField
++            key={`${key}-${label}`}
++            label={label}
++            value={sharedNumber(objects.map((object) => object.params[key][index]))}
++            onChange={(value) => setVector(key, index, value)}
++          />
++        ))}
++      </div>
++    </div>
++  );
++
++  const parameters = (() => {
++    switch (kind) {
++      case "circle":
++        return <>{vectorField("center", ["X", "Y", "Z"], "CENTRE")}{scalarField("a", "Radius", 0.05)}</>;
++      case "ellipse":
++        return <>{vectorField("center", ["X", "Y", "Z"], "CENTRE")}{scalarField("a", "Semi-axis a", 0.05)}{scalarField("b", "Semi-axis b", 0.05)}{scalarField("rotation", "Rotation (degrees)")}</>;
++      case "parabola":
++        return <>{vectorField("center", ["X", "Y", "Z"], "VERTEX")}{scalarField("a", "Focal parameter a", 0.05)}{scalarField("extent", "Plot extent", 0.05)}{scalarField("rotation", "Rotation (degrees)")}</>;
++      case "hyperbola":
++        return <>{vectorField("center", ["X", "Y", "Z"], "CENTRE")}{scalarField("a", "Semi-axis a", 0.05)}{scalarField("b", "Semi-axis b", 0.05)}{scalarField("extent", "Plot extent", 0.05)}{scalarField("rotation", "Rotation (degrees)")}</>;
++      case "sphere":
++        return <>{vectorField("center", ["X", "Y", "Z"], "CENTRE")}{scalarField("a", "Radius", 0.05)}</>;
++      case "line":
++        return <>{vectorField("point", ["X", "Y", "Z"], "POINT ON LINE")}{vectorField("direction", ["i", "j", "k"], "DIRECTION VECTOR")}{scalarField("extent", "Half-length", 0.05)}</>;
++      case "plane":
++        return <>{vectorField("plane", ["A", "B", "C", "D"], "PLANE EQUATION: Ax + By + Cz + D = 0")}{scalarField("extent", "Plane size", 0.05)}</>;
++    }
++  })();
++
++  const formula: Record<SceneGeometryKind, string> = {
++    circle: "(x − h)² + (y − k)² = r²",
++    ellipse: "(x − h)²/a² + (y − k)²/b² = 1",
++    parabola: "(x − h)² = 4a(y − k)",
++    hyperbola: "(x − h)²/a² − (y − k)²/b² = 1",
++    sphere: "(x − h)² + (y − k)² + (z − l)² = r²",
++    line: "r = p + t·d",
++    plane: "Ax + By + Cz + D = 0",
++  };
++
++  return (
++    <section className="geometry-inspector-group">
++      <div className="geometry-inspector-group-heading">
++        <div>
++          <strong>{kindLabels[kind]}</strong>
++          <small>{objects.length} selected {objects.length === 1 ? "object" : "objects"}</small>
++        </div>
++        <span className="geometry-kind-icon"><Shapes size={16} /></span>
++      </div>
++
++      <div className="geometry-inspector-fields">
++        {parameters}
++      </div>
++
++      <div className="geometry-equation-preview">{formula[kind]}</div>
++
++      <div className="geometry-appearance-row">
++        <label>
++          <span>Colour</span>
++          <input
++            type="color"
++            aria-label={`${kindLabels[kind]} colour`}
++            value={color ?? objects[0]?.color ?? "#38BDF8"}
++            onChange={(event: ChangeEvent<HTMLInputElement>) => {
++              const nextColor = event.currentTarget.value;
++              objects.forEach((object) => updateObject(object.id, { color: nextColor }));
++            }}
++          />
++          {color === undefined && <small>Mixed</small>}
++        </label>
++        <button
++          type="button"
++          className="geometry-visibility-button"
++          onClick={() => objects.forEach((object) => updateObject(object.id, { visible: !allVisible }))}
++        >
++          {allVisible ? <Eye size={14} /> : <EyeOff size={14} />}
++          {allVisible ? "Hide all" : "Show all"}
++        </button>
++      </div>
++      {kind === "line" && <p className="geometry-inspector-hint">Keep at least one direction component non-zero.</p>}
++      {kind === "plane" && <p className="geometry-inspector-hint">The normal vector (A, B, C) cannot be zero.</p>}
++    </section>
++  );
++}
++
++export default function GeometryInspector() {
++  const objects = useGeometryStore((state) => state.objects);
++  const selectedIds = useGeometryStore((state) => state.selectedIds);
++  const selectedObjects = useMemo(
++    () => selectedIds.map((id) => objects.find((object) => object.id === id)).filter((object): object is SceneGeometryObject => Boolean(object)),
++    [objects, selectedIds],
++  );
++  const groups = useMemo(() => {
++    const grouped = new Map<SceneGeometryKind, SceneGeometryObject[]>();
++    selectedObjects.forEach((object) => {
++      grouped.set(object.kind, [...(grouped.get(object.kind) ?? []), object]);
++    });
++    return Array.from(grouped.entries());
++  }, [selectedObjects]);
++
++  return (
++    <div className="geometry-inspector">
++      <div className="inspector-section">
++        <span className="sidebar-group-label">GEOMETRY SELECTION</span>
++        <div className="geometry-selection-summary">
++          <strong>{selectedObjects.length} selected</strong>
++          <span>Ctrl / ⌘ + click objects in the explorer to add or remove them from the selection.</span>
++        </div>
++        <div className="geometry-selected-list">
++          {selectedObjects.map((object) => (
++            <div key={object.id}>
++              <span className="geometry-selected-color" style={{ background: object.color }} />
++              <span>{object.name}</span>
++              <small>{kindLabels[object.kind]}</small>
++            </div>
++          ))}
++        </div>
++      </div>
++      {groups.map(([kind, groupObjects]) => (
++        <GeometryGroupEditor key={kind} kind={kind} objects={groupObjects} />
++      ))}
++      {selectedObjects.length === 0 && (
++        <div className="inspector-section"><p className="geometry-inspector-hint">Select a geometry object in the Object Explorer to edit its parameters.</p></div>
++      )}
++    </div>
++  );
++}
+*** Update File: src/app/page.tsx
+@@
+ import { useGeometryStore, type SceneGeometryKind } from "@/store/geometry-store";
++import GeometryInspector from "@/components/geometry-inspector";
+@@
+   const geometryObjects = useGeometryStore((state) => state.objects);
+-  const selectedGeometryId = useGeometryStore((state) => state.selectedId);
++  const selectedGeometryIds = useGeometryStore((state) => state.selectedIds);
+@@
+-                className={`explorer-item ${selectedGeometryId === object.id ? "explorer-selected" : ""}`}
++                className={`explorer-item ${selectedGeometryIds.includes(object.id) ? "explorer-selected" : ""}`}
+@@
+-                  onClick={() => selectGeometryObject(object.id)}
+-                  title={`Select ${object.name}`}
++                  onClick={(event) => selectGeometryObject(object.id, event.ctrlKey || event.metaKey || event.shiftKey)}
++                  title={`Select ${object.name} (Ctrl/Cmd-click to multi-select)`}
+@@
+             <div className="sidebar-heading">
+               <span>INSPECTOR</span>
+               <IconButton icon={PanelRightClose} label="Collapse right panel" onClick={() => setRightOpen(false)} />
+             </div>
++            {selectedGeometryIds.length > 0 ? (
++              <GeometryInspector />
++            ) : (
++              <>
+             <div className="inspector-section">
+@@
+             <div className="inspector-footer">
+               <button onClick={() => { resetPoints(); setOctantMode("auto"); }}><RotateCcw size={14}/> Reset scene</button>
+               <button disabled={!selectedPoint || points.length <= 1} title={points.length <= 1 ? "Keep at least one point in the scene" : "Delete selected point"} onClick={() => selectedPoint && deletePoint(selectedPoint.id)}><Trash2 size={14}/> Delete point</button>
+             </div>
++              </>
++            )}
+           </aside>
+*** Update File: src/app/globals.css
+@@
+ .inspector-footer button { display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1; background: #1b283a; color: #aabbd0; border: 1px solid #34445a; border-radius: 5px; padding: 7px; font-size: 10px; }
++.geometry-inspector { min-height: 0; overflow-y: auto; }
++.geometry-inspector-group { padding: 13px 11px; border-bottom: 1px solid #243144; }
++.geometry-inspector-group-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
++.geometry-inspector-group-heading strong { display: block; color: #e2eaf5; font-size: 12px; }
++.geometry-inspector-group-heading small { display: block; color: #8294ac; font-size: 9px; margin-top: 3px; }
++.geometry-kind-icon { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 7px; background: #1e3a5f; color: #93c5fd; }
++.geometry-selection-summary { display: grid; gap: 5px; margin-top: 9px; }
++.geometry-selection-summary strong { color: #e2eaf5; font-size: 12px; }
++.geometry-selection-summary span { color: #8da0b9; font-size: 9px; line-height: 1.5; }
++.geometry-selected-list { display: grid; gap: 5px; margin-top: 10px; }
++.geometry-selected-list > div { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px 7px; background: #172336; border: 1px solid #273a52; border-radius: 5px; color: #d6e3f3; font-size: 10px; }
++.geometry-selected-color { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; }
++.geometry-selected-list small { margin-left: auto; color: #7f92aa; font-size: 8px; }
++.geometry-inspector-fields { display: grid; gap: 7px; }
++.geometry-property-row { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 28px; color: #a9b8ca; font-size: 10px; }
++.geometry-property-row input { width: 98px; min-width: 0; height: 27px; padding: 0 7px; background: #1b283a; border: 1px solid #34465e; border-radius: 5px; color: #e5edf8; font-size: 10px; }
++.geometry-property-row input::placeholder { color: #8192a9; }
++.geometry-vector-editor { display: grid; gap: 5px; padding: 7px; background: #141f2f; border: 1px solid #26374d; border-radius: 6px; }
++.geometry-field-title { color: #7e94af; font-size: 8px; letter-spacing: .8px; font-weight: 700; }
++.geometry-vector-grid { display: grid; gap: 4px; }
++.geometry-equation-preview { margin-top: 10px; padding: 9px 6px; border-radius: 5px; background: #1a2940; color: #93c5fd; text-align: center; font-family: Georgia, serif; font-size: 11px; }
++.geometry-appearance-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
++.geometry-appearance-row label { display: flex; align-items: center; gap: 8px; color: #a9b8ca; font-size: 10px; }
++.geometry-appearance-row label input { width: 35px; height: 25px; padding: 0; border: 0; background: transparent; }
++.geometry-appearance-row label small { color: #8294ac; font-size: 9px; }
++.geometry-visibility-button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid #34465e; border-radius: 5px; background: #1b283a; color: #c4d3e5; font-size: 9px; }
++.geometry-inspector-hint { margin: 8px 0 0; color: #8da0b9; font-size: 9px; line-height: 1.5; }
+*** End Patch
