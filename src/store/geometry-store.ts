@@ -73,6 +73,7 @@ const defaults: Record<
 interface GeometryState {
   objects: SceneGeometryObject[];
   selectedId: string | null;
+  selectedIds: string[];
   addObject: (kind: SceneGeometryKind) => void;
   updateObject: (
     id: string,
@@ -82,7 +83,7 @@ interface GeometryState {
   ) => void;
   deleteObject: (id: string) => void;
   duplicateObject: (id: string) => void;
-  selectObject: (id: string | null) => void;
+  selectObject: (id: string | null, additive?: boolean) => void;
   setAllVisibility: (visible: boolean) => void;
   clearObjects: () => void;
 }
@@ -90,6 +91,7 @@ interface GeometryState {
 export const useGeometryStore = create<GeometryState>((set, get) => ({
   objects: [],
   selectedId: null,
+  selectedIds: [],
 
   addObject: (kind) => {
     const current = get().objects;
@@ -109,6 +111,7 @@ export const useGeometryStore = create<GeometryState>((set, get) => ({
     set({
       objects: [...current, object],
       selectedId: id,
+      selectedIds: [id],
     });
   },
 
@@ -130,11 +133,18 @@ export const useGeometryStore = create<GeometryState>((set, get) => ({
   deleteObject: (id) =>
     set((state) => {
       const objects = state.objects.filter((item) => item.id !== id);
+      const selectedIds = state.selectedIds.filter((selectedId) => selectedId !== id);
+      const selectedId = selectedIds[selectedIds.length - 1] ??
+        (state.selectedId === id ? objects[0]?.id ?? null : state.selectedId);
 
       return {
         objects,
-        selectedId:
-          state.selectedId === id ? objects[0]?.id ?? null : state.selectedId,
+        selectedId,
+        selectedIds: selectedIds.length > 0
+          ? selectedIds
+          : selectedId
+            ? [selectedId]
+            : [],
       };
     }),
 
@@ -161,12 +171,30 @@ export const useGeometryStore = create<GeometryState>((set, get) => ({
     set((state) => ({
       objects: [...state.objects, copy],
       selectedId: copy.id,
+      selectedIds: [copy.id],
     }));
   },
 
-  selectObject: (id) => set({ selectedId: id }),
+  selectObject: (id, additive = false) =>
+    set((state) => {
+      if (id === null) return { selectedId: null, selectedIds: [] };
 
-  clearObjects: () => set({ objects: [], selectedId: null }),
+      let selectedIds: string[];
+      if (!additive) {
+        selectedIds = [id];
+      } else if (state.selectedIds.includes(id)) {
+        selectedIds = state.selectedIds.filter((selectedId) => selectedId !== id);
+      } else {
+        selectedIds = [...state.selectedIds, id];
+      }
+
+      return {
+        selectedIds,
+        selectedId: selectedIds[selectedIds.length - 1] ?? null,
+      };
+    }),
+
+  clearObjects: () => set({ objects: [], selectedId: null, selectedIds: [] }),
 
   setAllVisibility: (visible) =>
     set((state) => ({

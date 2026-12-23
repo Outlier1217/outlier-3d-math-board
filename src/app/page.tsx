@@ -10,6 +10,7 @@ import {
   type Octant,
 } from "@/store/scene-store";
 import { useGeometryStore, type SceneGeometryKind } from "@/store/geometry-store";
+import GeometryInspector from "@/components/geometry-inspector";
 import {
   BookOpen, Box, Plus, Save, Undo2, Redo2, Upload,
   PanelLeftClose, PanelRightClose, MousePointer2,
@@ -218,7 +219,7 @@ export default function Home() {
   const selectedPosition = selectedPoint?.position ?? { x: 0, y: 0, z: 0 };
 
   const geometryObjects = useGeometryStore((state) => state.objects);
-  const selectedGeometryId = useGeometryStore((state) => state.selectedId);
+  const selectedGeometryIds = useGeometryStore((state) => state.selectedIds);
   const addGeometryObject = useGeometryStore((state) => state.addObject);
   const updateGeometryObject = useGeometryStore((state) => state.updateObject);
   const deleteGeometryObject = useGeometryStore((state) => state.deleteObject);
@@ -884,13 +885,13 @@ export default function Home() {
             {geometryObjects.map((object) => (
               <div
                 key={object.id}
-                className={`explorer-item ${selectedGeometryId === object.id ? "explorer-selected" : ""}`}
+                className={`explorer-item ${selectedGeometryIds.includes(object.id) ? "explorer-selected" : ""}`}
                 style={{ display: "flex", alignItems: "center", gap: 6 }}
               >
                 <button
                   type="button"
-                  onClick={() => selectGeometryObject(object.id)}
-                  title={`Select ${object.name}`}
+                  onClick={(event) => selectGeometryObject(object.id, event.ctrlKey || event.metaKey || event.shiftKey)}
+                  title={`Select ${object.name} (Ctrl/Cmd-click to multi-select)`}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -990,6 +991,10 @@ export default function Home() {
               <span>INSPECTOR</span>
               <IconButton icon={PanelRightClose} label="Collapse right panel" onClick={() => setRightOpen(false)} />
             </div>
+            {selectedGeometryIds.length > 0 ? (
+              <GeometryInspector />
+            ) : (
+              <>
             <div className="inspector-section">
               <span className="sidebar-group-label">SELECTION</span>
               <div className="selected-object-card">
@@ -1786,6 +1791,8 @@ export default function Home() {
               <button onClick={() => { resetPoints(); setOctantMode("auto"); }}><RotateCcw size={14}/> Reset scene</button>
               <button disabled={!selectedPoint || points.length <= 1} title={points.length <= 1 ? "Keep at least one point in the scene" : "Delete selected point"} onClick={() => selectedPoint && deletePoint(selectedPoint.id)}><Trash2 size={14}/> Delete point</button>
             </div>
+              </>
+            )}
           </aside>
         )}
         {!rightOpen && <button className="reopen-panel right-reopen" onClick={() => setRightOpen(true)}><PanelRightClose size={16}/></button>}
